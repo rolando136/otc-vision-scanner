@@ -30,6 +30,7 @@ class CapturePanel(Card):
     refreshWindowsRequested = Signal()
     windowSelectionChanged = Signal()
     fpsChanged = Signal(int)
+    scanRequested = Signal()  # New: On-demand scan signal
 
     def __init__(
         self,
@@ -96,8 +97,25 @@ class CapturePanel(Card):
         # -- capture controls -------------------------------------------------
         controls = QHBoxLayout()
         controls.setSpacing(6)
+        
+        # On-demand scan button (prominent)
+        self.scan_btn = QPushButton("SCAN CHART")
+        self.scan_btn.setProperty("role", "primary")
+        self.scan_btn.setMinimumHeight(40)
+        self.scan_btn.setToolTip(
+            "Execute a single on-demand scan: capture burst, verify stability, analyze chart, return signal"
+        )
+        self.scan_btn.clicked.connect(lambda: self.scanRequested.emit())
+        controls.addWidget(self.scan_btn, 2)
+        
+        # Separator between scan and live mode
+        separator_line = QLabel("|")
+        separator_line.setProperty("role", "muted")
+        controls.addWidget(separator_line)
+        
+        # Legacy continuous scanning controls (kept for compatibility)
         self.start_btn = QPushButton("Start scanning")
-        self.start_btn.setProperty("role", "primary")
+        self.start_btn.setProperty("role", "ghost")
         self.start_btn.clicked.connect(lambda: self.startRequested.emit())
         controls.addWidget(self.start_btn, 1)
 

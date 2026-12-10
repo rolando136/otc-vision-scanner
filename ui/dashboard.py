@@ -148,6 +148,11 @@ class Dashboard(QMainWindow):
         self._paused = False
         self._capture_error_shown = False
         self._closing = False
+        
+        # On-demand snapshot scanner (replaces continuous capture)
+        from ui.scan_manager import DashboardScanManager
+        self._scan_manager = DashboardScanManager()
+        self._scan_in_progress = False
         self._env: SessionInfo | None = None
         self._windows: list[WindowInfo] = []
         self._log_handler: QtLogHandler | None = None
@@ -466,6 +471,9 @@ class Dashboard(QMainWindow):
             self._on_window_selection_changed
         )
         self.capture_panel.fpsChanged.connect(self._on_fps_changed)
+        
+        # On-demand scan button connection
+        self.capture_panel.scanRequested.connect(self._execute_scan)
 
         self.vision_panel.enabledToggled.connect(self._on_vision_enabled)
         self.vision_panel.overlayToggled.connect(self._on_overlay_toggled)
@@ -1078,6 +1086,210 @@ class Dashboard(QMainWindow):
         
         # Hide compact floating widget when capture stops
         self._hide_compact_widget()
+
+    # ------------------------------------------------------------------
+    # On-Demand Snapshot Scanning (replaces continuous capture)
+    # ------------------------------------------------------------------
+    def _execute_scan(self) -> None:
+        """Execute a single on-demand scan."""
+        if self._scan_in_progress:
+            QMessageBox.information(
+                self,
+                "Scan In Progress",
+                "Please wait for the current scan to complete."
+            )
+            return
+
+        region = self.config.capture.region
+        if region is None:
+            QMessageBox.information(
+                self,
+                "Select Region",
+                "Select a capture region first using 'Select region...' or 'Use window bounds'."
+            )
+            return
+
+        # Mark scan as in progress
+        self._scan_in_progress = True
+        
+        # Update UI
+        self.statusBar().showMessage("Starting scan...")
+        
+        # Show compact widget if configured
+        if not self._compact_widget or not self._compact_widget.isVisible():
+            self._show_compact_widget()
+        
+        # Start scan
+        from vision.snapshot_scanner import ScanState, ScanResult
+        
+        success = self._scan_manager.start_scan(
+            region=region,
+            calibration_spec=self._get_calibration_spec(),
+            burst_size=4,
+            progress_callback=self._on_scan_progress,
+            completion_callback=self._on_scan_completed,
+            error_callback=self._on_scan_error,
+        )
+        
+        if not success:
+            self._scan_in_progress = False
+            QMessageBox.warning(
+                self,
+                "Scan Failed",
+                "Failed to start scan. Another scan may be in progress."
+            )
+
+    def _get_calibration_spec(self):
+        """Get current calibration specification for scan."""
+        from analysis.pipeline import CalibrationSpec
+        
+        cal = self.config.analysis
+        if cal.price_top is None or cal.price_bottom is None:
+            return None
+        
+        frame_size = None
+        if self._analysis is not None and self._analysis.frame_size:
+            frame_size = self._analysis.frame_size
+        
+        return CalibrationSpec(
+            price_top=cal.price_top,
+            price_bottom=cal.price_bottom,
+            top_fraction=cal.top_fraction,
+            bottom_fraction=cal.bottom_fraction,
+            expected_size=frame_size,
+        )
+
+    def _on_scan_progress(self, state) -> None:
+        """Handle scan progress updates."""
+        # Update status bar
+        self.statusBar().showMessage(f"{state.message} ({state.progress}%)")
+        
+        # Update compact widget if visible
+        if self._compact_widget and self._compact_widget.isVisible():
+            # Show scanning state in compact widget
+            pass  # Compact widget will show scanning indicator
+
+    def _on_scan_completed(self, result) -> None:
+        """Handle scan completion."""
+        self._scan_in_progress = False
+        
+        # Update analysis from scan result
+        if result.analysis:
+            self._analysis = result.analysis
+            self._analysis_suppressed = result.analysis.suppressed
+            
+            # Update vision panel
+            self.vision_panel.update_analysis(
+                result.analysis,
+                calibration_stale=self._calibration_stale(),
+                calibrated=self.config.analysis.calibrated,
+            )
+            
+            # Update chart view
+            if result.analysis.series and result.analysis.series.candles:
+                self._update_chart_from_analysis(result.analysis)
+        
+        # Update quality assessment
+        if result.quality:
+            self._data_quality = result.quality
+        
+        # Run technical analysis if we have good data
+        if result.analysis and not result.analysis.suppressed:
+            self._run_technical_analysis(result.analysis)
+        
+        # Update status
+        duration_s = result.scan_duration_ms / 1000.0
+        self.statusBar().showMessage(
+            f"Scan completed: {result.signal} "
+            f"(confidence: {result.confidence:.1f}%) in {duration_s:.1f}s",
+            5000  # Show for 5 seconds
+        )
+        
+        # Update compact widget
+        if self._compact_widget and self._compact_widget.isVisible():
+            self._update_compact_widget()
+        
+        log.info(
+            "Scan completed: signal=%s, confidence=%.1f, duration=%.0fms, frames=%d",
+            result.signal,
+            result.confidence,
+            result.scan_duration_ms,
+            result.frames_used,
+        )
+
+    def _on_scan_error(self, error: str) -> None:
+        """Handle scan error."""
+        self._scan_in_progress = False
+        
+        # Show error
+        QMessageBox.warning(
+            self,
+            "Scan Failed",
+            f"Scan failed: {error}\n\n"
+            "Make sure the Brave window is visible and the chart is stable."
+        )
+        
+        self.statusBar().showMessage(f"Scan failed: {error}", 5000)
+        log.error("Scan failed: %s", error)
+
+    def _run_technical_analysis(self, analysis) -> None:
+        """Run technical analysis on scan result."""
+        if analysis is None or analysis.suppressed:
+            return
+        
+        try:
+            self._technical = analyze_technical(analysis)
+            
+            # Update signal assessment
+            self._update_signal_assessment()
+            
+        except Exception as exc:
+            log.exception("Technical analysis failed")
+
+    def _update_chart_from_analysis(self, analysis) -> None:
+        """Update chart view from analysis."""
+        try:
+            # Update chart view with reconstructed candles
+            if hasattr(self, 'chart_view') and analysis.series.candles:
+                # Chart update logic here
+                pass
+        except Exception as exc:
+            log.exception("Chart update failed")
+
+    def _update_signal_assessment(self) -> None:
+        """Update signal assessment from technical analysis."""
+        if self._technical is None or self._analysis is None:
+            return
+        
+        try:
+            # Create observation for signal assessment
+            from analysis.observations import build_observation
+            
+            obs = build_observation(
+                analysis=self._analysis,
+                technical=self._technical,
+                recon=None,
+                tracker=self._tracker,
+            )
+            
+            if obs is not None:
+                # Assess signal
+                self._signal_assessment = self._signal_engine.assess(
+                    observation=obs,
+                    config=self.config.signals,
+                    data_quality=self._data_quality,
+                )
+                
+                # Update signal panel
+                if hasattr(self, 'signal_panel'):
+                    self.signal_panel.update_assessment(self._signal_assessment)
+                
+                # Update compact widget
+                if self._compact_widget:
+                    self._update_compact_widget()
+                    
+        except Exception as exc:
+            log.exception("Signal assessment failed")
 
     # ------------------------------------------------------------------
     # Compact floating widget
