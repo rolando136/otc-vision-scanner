@@ -1,0 +1,22 @@
+# OTC Vision Scanner - Phase 4
+# Python 3.12+ (tested on 3.14 on Windows 11)
+
+PySide6>=6.6
+mss>=9.0
+numpy>=1.26
+
+# Used from Phase 3 onward (chart reconstruction / analysis)
+opencv-python-headless>=4.9
+pandas>=2.2
+scipy>=1.12
+plotly>=5.20        # optional charting backend for Phase 3+
+
+# Technical indicators (Phase 5): pandas-ta is optional and may not have a
+# wheel for the newest Python versions. The analysis layer will ship its own
+# tested indicator implementations so the app never depends on it implicitly.
+# pandas-ta>=0.3.14b0
+# TA-Lib>=0.4.28
+
+# Development / tests
+pytest>=8.0
+pytest-qt>=4.4
