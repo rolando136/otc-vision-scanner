@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from analysis.chart_detection import ChartBounds, as_bgr
+from analysis.price_line_detection import detect_price_line, create_suppressed_masks
 
 MIN_SATURATION = 80
 MIN_VALUE = 55
@@ -231,7 +232,12 @@ def extract_candles(frame: np.ndarray, bounds: ChartBounds) -> CandleSeries:
         return _empty_series(("plot rectangle is too small to analyze",))
 
     crop = bgr[y0:y1, x0:x1]
-    bull, bear = _color_masks(crop)
+    bull_raw, bear_raw = _color_masks(crop)
+    
+    # Detect and suppress the current-price line to prevent geometry contamination
+    price_line = detect_price_line(crop, bull_raw, bear_raw)
+    bull, bear = create_suppressed_masks(bull_raw, bear_raw, price_line)
+    
     colored = bull | bear
     active_columns = colored.any(axis=0)
     groups = _groups(active_columns)
